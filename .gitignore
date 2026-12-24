@@ -13,3 +13,5 @@ build*/
 *.tar.xz
 .DS_Store
 xcuserdata/
+__pycache__/
+*.pyc
