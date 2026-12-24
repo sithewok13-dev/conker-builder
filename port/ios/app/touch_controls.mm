@@ -157,6 +157,7 @@ namespace {
     // Frame rate asked for (60 or 120, the tray's FPS held), and the log's frame time.
     int _maxFps;
     bool _maxFpsApplied;
+    CFTimeInterval _maxFpsRetry;
     CFTimeInterval _logTime;
     uint64_t _logPresented;
     uint64_t _logGame;
@@ -329,11 +330,16 @@ static NSString *appVersionText(void) {
         NSProcessInfo.processInfo.lowPowerModeEnabled ? "on: 60 at most" : "off");
 }
 
-// The screen and RT64 both follow the choice.
+// The screen and RT64 both follow the choice. RT64's settings may not be up yet (just after
+// launch): then the display link tries again once a second until they take it.
 - (void)applyMaxFps {
     [self applyScreenRate];
-    conker::ios::set_max_fps(_maxFps);
-    _maxFpsApplied = true;
+    [self applyGameFps];
+}
+
+- (void)applyGameFps {
+    _maxFpsApplied = conker::ios::set_max_fps(_maxFps);
+    _maxFpsRetry = CACurrentMediaTime() + 1.0;
     _logTime = 0;
 }
 
@@ -427,9 +433,21 @@ static NSString *appVersionText(void) {
     const CGFloat trayY = bottom - 74;
     int trayIndex = 0;
     int trayCount = 0;
+    CGFloat bRadius = 0;
     for (const Control &control : _controls) {
         trayCount += (control.kind == Kind::Tray) ? 1 : 0;
+        if ((control.kind == Kind::N64) && (control.bit == N64B)) {
+            bRadius = control.radius;
+        }
     }
+    // The open tray keeps 10 pt clear of B, which is at the same height: on a narrow screen
+    // (an iPhone SE's 667 pt) it moves left of the middle, and only where even that is too
+    // little room do its buttons close up (to 4 pt apart).
+    const CGFloat trayRight = a.x - 82 - bRadius - 10;
+    const CGFloat trayStep = (trayCount > 0)
+        ? std::max(TrayRadius * 3.6 + 4, std::min(TrayStep, (trayRight - left - 8) / trayCount)) : TrayStep;
+    const CGFloat trayHalf = (trayCount * trayStep) / 2.0 + 4;
+    const CGFloat trayX = std::max(left + trayHalf, std::min(midX, trayRight - trayHalf));
 
     for (Control &control : _controls) {
         switch (control.kind) {
@@ -454,7 +472,7 @@ static NSString *appVersionText(void) {
                 break;
             case Kind::Menu: control.center = CGPointMake(midX, bottom - 16); break;
             case Kind::Tray:
-                control.center = CGPointMake(midX + (trayIndex - (trayCount - 1) / 2.0) * TrayStep, trayY);
+                control.center = CGPointMake(trayX + (trayIndex - (trayCount - 1) / 2.0) * trayStep, trayY);
                 trayIndex++;
                 break;
         }
@@ -462,9 +480,9 @@ static NSString *appVersionText(void) {
         [self shapeControl:control];
     }
 
-    _trayBacking.frame = CGRectMake(midX - (trayCount * TrayStep) / 2.0 - 4, trayY - 26, trayCount * TrayStep + 8, 52);
-    _opacityRow.center = CGPointMake(midX, trayY - 56);
-    _versionLabel.frame = CGRectMake(midX - 100, trayY - 41, 200, 14);
+    _trayBacking.frame = CGRectMake(trayX - trayHalf, trayY - 26, 2 * trayHalf, 52);
+    _opacityRow.center = CGPointMake(trayX, trayY - 56);
+    _versionLabel.frame = CGRectMake(trayX - 100, trayY - 41, 200, 14);
     _toastTop = top + 50;
     [self sizeToast];
     _stickHome = CGPointMake(left + 100, bottom - 96);
@@ -916,9 +934,9 @@ static NSString *appVersionText(void) {
         const double speed = RightStickPixelsPerSecond * LookSens[gyroSensIndex.load()] * tilt * dt;
         addLook(_rightX * speed, -_rightY * speed);
     }
-    if (_showing && !_maxFpsApplied) {
+    if (_showing && !_maxFpsApplied && (now >= _maxFpsRetry)) {
         // The remembered choice, once the game (and its settings) are up.
-        [self applyMaxFps];
+        [self applyGameFps];
     }
     if (_showFps && _showing) {
         [self updateFps:now];
